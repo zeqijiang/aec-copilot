@@ -110,6 +110,24 @@ class SimulationEngine(Engine):
                 depth = mm(args.get("depth", width), field="depth", positive=True)
                 height = mm(args.get("height", 3600), field="height", positive=True)
                 return self._add({**args, "id": element_id, "type": "column", "center": center, "width": width, "depth": depth, "height": height})
+            if op == "create_beam":
+                start = point(args.get("start"), field="start")
+                end = point(args.get("end"), field="end")
+                elevation = mm(args.get("elevation", start[2]), field="elevation")
+                start = [start[0], start[1], elevation]
+                end = [end[0], end[1], elevation]
+                width = mm(args.get("width", 400), field="width", positive=True)
+                height = mm(args.get("height", 600), field="height", positive=True)
+                require(distance(start, end) > 0, "E_GEOM", "Beam start and end must differ")
+                return self._add({**args, "id": element_id, "type": "beam", "start": start, "end": end, "width": width, "height": height, "elevation": elevation})
+            if op == "create_duct":
+                start = point(args.get("start"), field="start")
+                end = point(args.get("end"), field="end")
+                elevation = mm(args.get("elevation", (start[2] + end[2]) / 2), field="elevation")
+                width = mm(args.get("width", 600), field="width", positive=True)
+                height = mm(args.get("height", 360), field="height", positive=True)
+                require(distance(start, end) > 0, "E_GEOM", "Duct start and end must differ")
+                return self._add({**args, "id": element_id, "type": "duct", "start": start, "end": end, "width": width, "height": height, "elevation": elevation, "system": str(args.get("system", "主风管"))})
             if op == "create_slab":
                 raw = args.get("boundary")
                 require(isinstance(raw, list) and len(raw) >= 3, "E_GEOM", "Slab boundary needs at least three points")

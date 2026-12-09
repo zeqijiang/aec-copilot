@@ -10,22 +10,33 @@ from typing import Any
 from urllib.parse import unquote,urlparse
 
 from .audit import audit_model
+from .carbon_optimizer import optimize_cost_and_carbon
 from .errors import AECError
+from .mep_clash import resolve_mep_clashes
 from .models import Plan
 from .planner import Planner
 from .reports import write_audit_reports
 from .runner import Runner
 
 
+def _cors_origin(request_origin: str | None) -> str:
+    configured = os.getenv("AEC_WEB_ORIGIN", "").strip()
+    if configured:
+        return configured
+    if request_origin and request_origin.startswith(("http://localhost:", "http://127.0.0.1:")):
+        return request_origin
+    return "http://localhost:3000"
+
+
 def make_handler(output_root: Path):
     output_root=output_root.resolve()
     output_root.mkdir(parents=True,exist_ok=True)
     class Handler(BaseHTTPRequestHandler):
-        server_version="AEC-Copilot/0.1"
+        server_version="AEC-Copilot/0.2"
         def _json(self,status: int,payload: Any) -> None:
             body=json.dumps(payload,ensure_ascii=False).encode()
             self.send_response(status); self.send_header("Content-Type","application/json; charset=utf-8"); self.send_header("Content-Length",str(len(body)))
-            origin=os.getenv("AEC_WEB_ORIGIN","http://localhost:3000")
+            origin=_cors_origin(self.headers.get("Origin"))
             self.send_header("Access-Control-Allow-Origin",origin); self.send_header("Vary","Origin"); self.end_headers(); self.wfile.write(body)
         def _body(self) -> dict[str, Any]:
             try: length=int(self.headers.get("Content-Length","0"))
@@ -36,11 +47,11 @@ def make_handler(output_root: Path):
             if not isinstance(value,dict): raise AECError("E_CONSTRAINT","JSON body must be an object")
             return value
         def do_OPTIONS(self) -> None:
-            self.send_response(204); self.send_header("Access-Control-Allow-Origin",os.getenv("AEC_WEB_ORIGIN","http://localhost:3000")); self.send_header("Access-Control-Allow-Headers","Content-Type"); self.send_header("Access-Control-Allow-Methods","GET, POST, OPTIONS"); self.end_headers()
+            self.send_response(204); self.send_header("Access-Control-Allow-Origin",_cors_origin(self.headers.get("Origin"))); self.send_header("Vary","Origin"); self.send_header("Access-Control-Allow-Headers","Content-Type"); self.send_header("Access-Control-Allow-Methods","GET, POST, OPTIONS"); self.end_headers()
         def do_GET(self) -> None:
             path=unquote(urlparse(self.path).path)
             try:
-                if path=="/api/health": return self._json(200,{"ok":True,"version":"0.1.0","backend":"simulation","live_engines_verified":False})
+                if path=="/api/health": return self._json(200,{"ok":True,"version":"0.2.0","backend":"simulation","live_engines_verified":False,"features":["mep_clash_avoid","cost_carbon_optimizer"]})
                 if path.startswith("/api/runs/"):
                     run_id=path.rsplit("/",1)[-1]
                     if not run_id.replace("-","").replace("_","").isalnum(): return self._json(400,{"error":"Invalid run ID"})
@@ -76,6 +87,19 @@ def make_handler(output_root: Path):
                     report=audit_model(elements)
                     files=write_audit_reports(report,elements,output_root/"audits"/"latest") if body.get("write_reports",False) else {}
                     return self._json(200,{**report.model_dump(),"reports":files})
+                if path=="/api/mep/clash-avoid":
+                    elements=body.get("elements")
+                    if not isinstance(elements,list): raise AECError("E_CONSTRAINT","elements must be an array")
+                    clearance=float(body.get("clearance_mm",50.0))
+                    margin=float(body.get("offset_margin_mm",320.0))
+                    return self._json(200,resolve_mep_clashes(elements,clearance_mm=clearance,offset_margin_mm=margin))
+                if path=="/api/optimize/cost-carbon":
+                    elements=body.get("elements")
+                    if not isinstance(elements,list): raise AECError("E_CONSTRAINT","elements must be an array")
+                    target_star=str(body.get("target_green_star","二星"))
+                    budget_cap=body.get("budget_cap_yuan")
+                    budget_val=float(budget_cap) if budget_cap is not None else None
+                    return self._json(200,optimize_cost_and_carbon(elements,target_green_star=target_star,budget_cap_yuan=budget_val))
                 return self._json(404,{"error":"Not found"})
             except AECError as exc: return self._json(400,exc.to_dict())
             except Exception as exc: return self._json(500,{"error":type(exc).__name__,"message":str(exc)[:500]})

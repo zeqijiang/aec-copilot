@@ -11,6 +11,7 @@ from .errors import AECError
 ENGINES = ("revit", "acad", "sw")
 ATOMIC_OPS = {
     "create_level", "create_grid", "create_wall", "create_column", "create_slab",
+    "create_beam", "create_duct",
     "create_door", "create_window", "draw_polyline", "create_part", "create_assembly",
 }
 INTENT_OPS = {"create_room", "create_frame", "create_building"}

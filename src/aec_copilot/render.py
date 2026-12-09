@@ -8,7 +8,11 @@ from typing import Any, Iterable
 
 from PIL import Image, ImageDraw, ImageFont
 
-COLORS = {"wall": "#90a4ae", "column": "#546e7a", "slab": "#b0bec5", "door": "#ef8354", "window": "#4cc9f0", "part": "#80ed99", "assembly": "#80ed99"}
+COLORS = {
+    "wall": "#90a4ae", "column": "#546e7a", "slab": "#b0bec5",
+    "beam": "#37474f", "duct": "#0ea5e9", "clash_box": "#ef4444",
+    "door": "#ef8354", "window": "#4cc9f0", "part": "#80ed99", "assembly": "#80ed99",
+}
 FONT_CANDIDATES = [
     "/usr/local/share/fonts/tabbit/NotoSansSC-Regular.ttf",
     "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
@@ -52,6 +56,34 @@ def _element_geometry(e: dict[str, Any]) -> tuple[list[list[list[float]]], list[
     if typ == "column":
         x,y,z = e["center"]
         return _cuboid(x-e["width"]/2,y-e["depth"]/2,z,e["width"],e["depth"],e["height"]), []
+    if typ == "beam":
+        a, b = e["start"], e["end"]
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        length = math.hypot(dx, dy)
+        if length <= 0:
+            return [], []
+        nx, ny = -dy / length * e["width"] / 2, dx / length * e["width"] / 2
+        z_top = e.get("elevation", a[2])
+        z_bot = z_top - e["height"]
+        low = [[a[0] + nx, a[1] + ny, z_bot], [b[0] + nx, b[1] + ny, z_bot], [b[0] - nx, b[1] - ny, z_bot], [a[0] - nx, a[1] - ny, z_bot]]
+        high = [[p[0], p[1], z_top] for p in low]
+        return [[low[i], low[(i + 1) % 4], high[(i + 1) % 4], high[i]] for i in range(4)] + [high], []
+    if typ == "duct":
+        a, b = e["start"], e["end"]
+        dx, dy, dz = b[0] - a[0], b[1] - a[1], b[2] - a[2]
+        horiz = math.hypot(dx, dy)
+        if horiz <= 1e-6:
+            cx, cy = a[0], a[1]
+            z0, z1 = min(a[2], b[2]), max(a[2], b[2])
+            return _cuboid(cx - e["width"] / 2, cy - e["width"] / 2, z0, e["width"], e["width"], max(z1 - z0, 1.0)), []
+        nx, ny = -dy / horiz * e["width"] / 2, dx / horiz * e["width"] / 2
+        half_h = e["height"] / 2
+        low = [[a[0] + nx, a[1] + ny, a[2] - half_h], [b[0] + nx, b[1] + ny, b[2] - half_h], [b[0] - nx, b[1] - ny, b[2] - half_h], [a[0] - nx, a[1] - ny, a[2] - half_h]]
+        high = [[p[0], p[1], p[2] + e["height"]] for p in low]
+        return [[low[i], low[(i + 1) % 4], high[(i + 1) % 4], high[i]] for i in range(4)] + [high], []
+    if typ == "clash_box":
+        bmin, bmax = e["min"], e["max"]
+        return _cuboid(bmin[0], bmin[1], bmin[2], max(bmax[0] - bmin[0], 1.0), max(bmax[1] - bmin[1], 1.0), max(bmax[2] - bmin[2], 1.0)), []
     if typ == "slab":
         boundary, z, h = e["boundary"], e.get("elevation",0), e["thickness"]
         low = [[p[0],p[1],z] for p in boundary]

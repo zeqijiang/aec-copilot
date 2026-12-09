@@ -59,6 +59,7 @@ class Planner:
         selected = engine or ("sw" if re.search(r"solidworks|零件|装配",text,re.I) else "acad" if re.search(r"autocad|多段线|二维图",text,re.I) else "revit")
         if selected == "sw": return self._sw(text)
         if selected == "acad": return self._acad(text)
+        if re.search(r"(框架梁|主梁|次梁|风管|管综|避让)",text): return self._mep_beam_scene(text)
         if re.search(r"框架|排柱|柱网",text): return self._frame(text)
         if re.search(r"一栋|小楼|建筑物|两层|多层",text): return self._building(text)
         if "房间" in text: return self._room(text)
@@ -116,6 +117,112 @@ class Planner:
         if not pair: raise AECError("E_CONSTRAINT","Frame needs width × depth")
         op = {"op":"create_frame","id":"frame","width":pair[0],"depth":pair[1],"height":_field(text,"层高|高度|高","m") or "3.6m","column_size":_field(text,"柱宽|柱尺寸","mm") or "400mm","include_slab":"无楼板" not in text}
         return Plan(instruction=text,engine="revit",operations=[op],metadata={"planner":"deterministic"})
+
+    def _mep_beam_scene(self, text: str) -> Plan:
+        """Parse structural frame beam + MEP main duct clash avoidance instructions."""
+        floor = _floors(text) if re.search(r"[一二两三四五六七八九十\d]+\s*层", text) else 3
+        floor_height = self._to_mm(_field(text, "层高", "m") or "3.6m")
+        section = _pair(text, "mm")
+        if section:
+            beam_w = self._to_mm(section[0])
+            beam_h = self._to_mm(section[1])
+        else:
+            beam_w, beam_h = 400.0, 600.0
+        # Guard against accidentally reading span (e.g. 12m×7.2m) as beam section
+        if beam_w > 1500 or beam_h > 2000:
+            beam_w, beam_h = 400.0, 600.0
+        z_floor = (floor - 1) * floor_height
+        z_top = floor * floor_height
+        span_x, span_y = 12000.0, 7200.0
+        col_size = 500.0
+        ops: list[dict[str, Any]] = [
+            {"op": "create_level", "id": f"level_f{floor}", "name": f"F{floor}", "elevation": z_floor},
+            {"op": "create_level", "id": f"level_f{floor + 1}", "name": f"F{floor + 1}", "elevation": z_top},
+            {"op": "create_grid", "id": "grid_x1", "start": [0, 0, z_floor], "end": [0, span_y, z_floor], "name": "1"},
+            {"op": "create_grid", "id": "grid_x2", "start": [span_x / 2, 0, z_floor], "end": [span_x / 2, span_y, z_floor], "name": "2"},
+            {"op": "create_grid", "id": "grid_x3", "start": [span_x, 0, z_floor], "end": [span_x, span_y, z_floor], "name": "3"},
+            {"op": "create_grid", "id": "grid_yA", "start": [0, 0, z_floor], "end": [span_x, 0, z_floor], "name": "A"},
+            {"op": "create_grid", "id": "grid_yB", "start": [0, span_y, z_floor], "end": [span_x, span_y, z_floor], "name": "B"},
+            {
+                "op": "create_slab",
+                "id": f"slab_f{floor}",
+                "boundary": [[0, 0, z_floor], [span_x, 0, z_floor], [span_x, span_y, z_floor], [0, span_y, z_floor]],
+                "thickness": 120,
+                "elevation": z_floor,
+                "level_id": f"level_f{floor}",
+            },
+        ]
+        for ix, x in enumerate((0.0, span_x / 2, span_x)):
+            for iy, y in enumerate((0.0, span_y)):
+                ops.append({
+                    "op": "create_column",
+                    "id": f"col_f{floor}_{ix}_{iy}",
+                    "center": [x, y, z_floor],
+                    "width": col_size,
+                    "depth": col_size,
+                    "height": floor_height,
+                    "level_id": f"level_f{floor}",
+                })
+        # Perimeter and central main frame beams at top of target floor
+        beam_specs = [
+            (f"beam_f{floor}_main_mid", [span_x / 2, 0, z_top], [span_x / 2, span_y, z_top]),
+            (f"beam_f{floor}_west", [0, 0, z_top], [0, span_y, z_top]),
+            (f"beam_f{floor}_east", [span_x, 0, z_top], [span_x, span_y, z_top]),
+            (f"beam_f{floor}_south", [0, 0, z_top], [span_x, 0, z_top]),
+            (f"beam_f{floor}_north", [0, span_y, z_top], [span_x, span_y, z_top]),
+        ]
+        for bid, start, end in beam_specs:
+            ops.append({
+                "op": "create_beam",
+                "id": bid,
+                "start": start,
+                "end": end,
+                "width": beam_w,
+                "height": beam_h,
+                "elevation": z_top,
+                "level_id": f"level_f{floor + 1}",
+            })
+        include_duct = bool(re.search(r"风管|管综|避让|暖通|机电", text))
+        if include_duct:
+            duct_h = 360.0
+            duct_w = 600.0
+            # Place main HVAC ducts deliberately passing through the middle beam zone to showcase 3D clash & auto-reroute
+            duct_z = z_top - beam_h + 220.0
+            ops.append({
+                "op": "create_duct",
+                "id": f"duct_f{floor}_supply_main",
+                "start": [900, 2400, duct_z],
+                "end": [11100, 2400, duct_z],
+                "width": duct_w,
+                "height": duct_h,
+                "elevation": duct_z,
+                "system": "主送风管",
+                "level_id": f"level_f{floor}",
+            })
+            ops.append({
+                "op": "create_duct",
+                "id": f"duct_f{floor}_return_main",
+                "start": [900, 4800, duct_z],
+                "end": [11100, 4800, duct_z],
+                "width": duct_w,
+                "height": duct_h,
+                "elevation": duct_z,
+                "system": "主回风管",
+                "level_id": f"level_f{floor}",
+            })
+        return Plan(
+            instruction=text,
+            engine="revit",
+            operations=ops,
+            metadata={
+                "planner": "deterministic",
+                "scenario": "mep_beam_clash" if include_duct else "beam_frame",
+                "mep_auto_avoid": bool(re.search(r"避让|翻弯|管综", text)),
+                "floor": floor,
+                "floor_height_mm": floor_height,
+                "beam_section_mm": [beam_w, beam_h],
+            },
+        )
 
     def _building(self,text: str) -> Plan:
         pair = _pair(text,"m")

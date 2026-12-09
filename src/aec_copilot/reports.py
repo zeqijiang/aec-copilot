@@ -51,14 +51,25 @@ def _excel(elements: list[dict[str, Any]],path: Path,*,audit: AuditReport | None
 def _register_cjk() -> tuple[str,str]:
     from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfbase.ttfonts import TTFont
-    regular=os.getenv("REPORTLAB_CJK_REGULAR_FONT","/usr/local/share/fonts/tabbit/NotoSansSC-Regular.ttf")
-    bold=os.getenv("REPORTLAB_CJK_BOLD_FONT","/usr/local/share/fonts/tabbit/NotoSansSC-Bold.ttf")
-    if not Path(regular).is_file():
+    candidates = [
+        os.getenv("REPORTLAB_CJK_REGULAR_FONT", ""),
+        "/usr/local/share/fonts/tabbit/NotoSansSC-Regular.ttf",
+        "C:/Windows/Fonts/Deng.ttf",
+        "C:/Windows/Fonts/simhei.ttf",
+        "C:/Windows/Fonts/simkai.ttf",
+        "C:/Windows/Fonts/simfang.ttf",
+    ]
+    regular = next((p for p in candidates if p and Path(p).is_file()), "")
+    bold_candidates = [
+        os.getenv("REPORTLAB_CJK_BOLD_FONT", ""),
+        "/usr/local/share/fonts/tabbit/NotoSansSC-Bold.ttf",
+        "C:/Windows/Fonts/Dengb.ttf",
+        regular,
+    ]
+    bold = next((p for p in bold_candidates if p and Path(p).is_file()), regular)
+    if not regular:
         raise RuntimeError("Chinese PDF export needs REPORTLAB_CJK_REGULAR_FONT to point to a single-face CJK .ttf/.otf font")
     if "AEC-CJK" not in pdfmetrics.getRegisteredFontNames(): pdfmetrics.registerFont(TTFont("AEC-CJK",regular))
-    if Path(bold).is_file():
-        if "AEC-CJK-Bold" not in pdfmetrics.getRegisteredFontNames(): pdfmetrics.registerFont(TTFont("AEC-CJK-Bold",bold))
-    else: bold=regular
     if "AEC-CJK-Bold" not in pdfmetrics.getRegisteredFontNames(): pdfmetrics.registerFont(TTFont("AEC-CJK-Bold",bold))
     return "AEC-CJK","AEC-CJK-Bold"
 

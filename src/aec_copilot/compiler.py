@@ -9,7 +9,11 @@ from .models import Plan, ToolCall
 from .units import distance, mm, point
 
 ENGINE_OPS = {
-    "revit": {"create_level","create_grid","create_wall","create_column","create_slab","create_door","create_window","create_room","create_frame","create_building"},
+    "revit": {
+        "create_level", "create_grid", "create_wall", "create_column", "create_slab",
+        "create_beam", "create_duct",
+        "create_door", "create_window", "create_room", "create_frame", "create_building",
+    },
     "acad": {"draw_polyline"},
     "sw": {"create_part","create_assembly"},
 }
@@ -131,6 +135,24 @@ def compile_plan(plan: Plan | dict[str, Any]) -> list[ToolCall]:
                 require(normalized["thickness"]<length,"E_GEOM","Wall thickness must be smaller than wall length",element_id=op["id"])
             elif name == "create_column":
                 normalized.update(center=point(op.get("center"),field="center"),width=_mm(op,"width",400,positive=True),depth=_mm(op,"depth",op.get("width",400),positive=True),height=_mm(op,"height",3600,positive=True))
+            elif name == "create_beam":
+                start = point(op.get("start"), field="start")
+                end = point(op.get("end"), field="end")
+                elevation = _mm(op, "elevation", start[2])
+                start = [start[0], start[1], elevation]
+                end = [end[0], end[1], elevation]
+                width = _mm(op, "width", 400, positive=True)
+                height = _mm(op, "height", 600, positive=True)
+                require(distance(start, end) > 0, "E_GEOM", "Beam start and end must differ", element_id=op["id"])
+                normalized.update(start=start, end=end, width=width, height=height, elevation=elevation)
+            elif name == "create_duct":
+                start = point(op.get("start"), field="start")
+                end = point(op.get("end"), field="end")
+                elevation = _mm(op, "elevation", (start[2] + end[2]) / 2)
+                width = _mm(op, "width", 600, positive=True)
+                height = _mm(op, "height", 360, positive=True)
+                require(distance(start, end) > 0, "E_GEOM", "Duct start and end must differ", element_id=op["id"])
+                normalized.update(start=start, end=end, width=width, height=height, elevation=elevation, system=str(op.get("system", "主风管")))
             elif name == "create_level": normalized["elevation"] = _mm(op,"elevation",0)
             elif name == "create_grid":
                 normalized.update(start=point(op.get("start"),field="start"),end=point(op.get("end"),field="end"))
@@ -163,7 +185,13 @@ def compile_plan(plan: Plan | dict[str, Any]) -> list[ToolCall]:
 
 
 def expected_manifest(calls: list[ToolCall]) -> list[dict[str, Any]]:
-    types = {"create_level":"level","create_grid":"grid","create_wall":"wall","create_column":"column","create_slab":"slab","create_door":"door","create_window":"window","draw_polyline":"polyline","create_part":"part","create_assembly":"assembly"}
+    types = {
+        "create_level": "level", "create_grid": "grid", "create_wall": "wall",
+        "create_column": "column", "create_slab": "slab",
+        "create_beam": "beam", "create_duct": "duct",
+        "create_door": "door", "create_window": "window",
+        "draw_polyline": "polyline", "create_part": "part", "create_assembly": "assembly",
+    }
     result=[]
     for call in calls:
         op = call.name.split("_",1)[1]
